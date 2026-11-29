@@ -11,7 +11,7 @@ cp -avf "/ctx/system_files"/. /
 # .github/actions/lumi-rpm). A local build without it fetches it through the API asset endpoint,
 # which, unlike the browser download link, does not add to the release's public download counter.
 arch=$(uname -m)
-lumi_rpm=$(ls /ctx/lumi-rpm/*"${arch}".rpm 2>/dev/null | head -1 || true)
+lumi_rpm=$(find /ctx/lumi-rpm -maxdepth 1 -name "*${arch}.rpm" -print -quit 2>/dev/null || true)
 if [[ -z $lumi_rpm ]]; then
   # x86_64: the latest stable release. aarch64: the newest release with an aarch64 rpm, pre-releases too.
   api=https://api.github.com/repos/AlbertS15/Lumi/releases/latest
@@ -66,15 +66,15 @@ systemctl enable plocate-updatedb.timer
 sed -i '/^LOGO=/d' /usr/lib/os-release
 echo 'LOGO=lumi-logo' >> /usr/lib/os-release
 # Anything that still asks for the Fedora logo files gets the Lumi ghost of the same size.
-for f in $(find /usr/share/icons /usr/share/pixmaps -type f \( -name 'fedora-logo*' -o -name 'fedora-gdm-logo*' -o -name 'system-logo*' -o -name 'fedora_logo*' \) \
-    -name '*.png' 2>/dev/null); do
+while IFS= read -r -d '' f; do
   size=$(basename "$(dirname "$(dirname "$f")")" | grep -o '^[0-9]*' || true)
   case "$f" in
     */pixmaps/*) cp -f /usr/share/pixmaps/lumi-logo.png "$f" ;;
     *) [ -n "$size" ] && [ -f "/usr/share/icons/hicolor/${size}x${size}/apps/lumi-logo.png" ] \
          && cp -f "/usr/share/icons/hicolor/${size}x${size}/apps/lumi-logo.png" "$f" ;;
   esac
-done
+done < <(find /usr/share/icons /usr/share/pixmaps -type f \( -name 'fedora-logo*' -o -name 'fedora-gdm-logo*' -o -name 'system-logo*' -o -name 'fedora_logo*' \) \
+    -name '*.png' -print0 2>/dev/null)
 gtk-update-icon-cache -f /usr/share/icons/hicolor || true
 
 # GDM login screen settings (dconf database "gdm" is part of GDM's profile).
@@ -84,10 +84,22 @@ dconf update
 dnf5 install -y plymouth-plugin-script
 
 # Make Lumi the default Plymouth theme and rebuild the initramfs, which bootc boots from.
+# A base image can carry more than one kernel (for example while Fedora rolls out an update),
+# so rebuild every installed kernel instead of assuming /usr/lib/modules has exactly one entry.
 plymouth-set-default-theme lumi
-kver=$(cd /usr/lib/modules && echo *)
-DRACUT_NO_XATTR=1 dracut --no-hostonly --kver "$kver" --reproducible --add "ostree plymouth" -f "/usr/lib/modules/$kver/initramfs.img"
-chmod 0600 "/usr/lib/modules/$kver/initramfs.img"
+kernels=0
+for kdir in /usr/lib/modules/*/; do
+  [[ -d $kdir/kernel ]] || continue
+  kver=$(basename "$kdir")
+  DRACUT_NO_XATTR=1 dracut --no-hostonly --kver "$kver" --reproducible --add "ostree plymouth" -f "/usr/lib/modules/$kver/initramfs.img"
+  chmod 0600 "/usr/lib/modules/$kver/initramfs.img"
+  test -s "/usr/lib/modules/$kver/initramfs.img"
+  kernels=$((kernels + 1))
+done
+if ((kernels == 0)); then
+  echo "No kernel modules found under /usr/lib/modules" >&2
+  exit 1
+fi
 
 # Firefox in Russian: the langpacks are installed, and Firefox follows the system language (set in first setup).
 if rpm -q firefox >/dev/null 2>&1; then

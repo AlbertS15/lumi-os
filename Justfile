@@ -448,8 +448,12 @@ lint:
         echo "shellcheck could not be found. Please install it."
         exit 1
     fi
-    # Run shellcheck on all Bash scripts
-    find . -iname "*.sh" -type f -exec shellcheck "{}" ';'
+    # Run shellcheck on all Bash scripts. A loop (not find -exec) so a finding fails the recipe.
+    status=0
+    while IFS= read -r -d '' file; do
+        shellcheck --severity=warning "$file" || status=1
+    done < <(find . -path ./.git -prune -o -iname "*.sh" -type f -print0)
+    exit "$status"
 
 # Runs shfmt on all Bash scripts
 format:
